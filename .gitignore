@@ -1,0 +1,7 @@
+# Your real config may hold internal addresses. Commit config.example.json only.
+config.json
+*.log
+__pycache__/
+*.pyc
+.venv/
+.DS_Store

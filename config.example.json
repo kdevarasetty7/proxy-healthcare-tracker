@@ -1,0 +1,51 @@
+{
+  "_comment": "Copy to config.json and edit. Keys starting with _ are ignored, so you can leave notes.",
+
+  "listen": "0.0.0.0:25565",
+  "metrics_listen": "127.0.0.1:9100",
+
+  "handshake_timeout": 5,
+  "connect_timeout": 3,
+  "idle_timeout": 120,
+  "backend_cooldown": 10,
+
+  "max_connections": 5000,
+  "max_connections_per_ip": 5,
+  "rate_limit": { "connections": 10, "per_seconds": 10 },
+
+  "proxy_protocol": false,
+  "reject_unknown_hosts": false,
+  "offline_message": "Server is offline. Please try again in a moment.",
+
+  "status": {
+    "mode": "local",
+    "motd": "A Minecraft Server",
+    "max_players": 200,
+    "version_name": "1.8 - 26.3",
+    "favicon_file": null
+  },
+
+  "default_pool": "lobby",
+  "routes": {
+    "play.example.com": "lobby",
+    "bedwars.example.com": "bedwars",
+    "*.eu.example.com": "lobby"
+  },
+  "pools": {
+    "lobby": {
+      "strategy": "least_connections",
+      "backends": ["127.0.0.1:25566", "127.0.0.1:25567"]
+    },
+    "bedwars": {
+      "strategy": "round_robin",
+      "check": "status",
+      "backends": ["127.0.0.1:25568"]
+    }
+  },
+
+  "http_pool": null,
+
+  "log": { "stdout": true, "file": null, "status": false },
+
+  "health_check": { "enabled": true, "interval": 10, "timeout": 2 }
+}

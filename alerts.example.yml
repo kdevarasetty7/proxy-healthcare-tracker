@@ -1,0 +1,53 @@
+# Example Prometheus alert rules for mc-edge.
+# Add to your Prometheus config under rule_files, then check them with:
+#   promtool check rules alerts.example.yml
+# The job name below must match the scrape job you set up for mc-edge.
+groups:
+  - name: mc-edge
+    rules:
+      - alert: McEdgeDown
+        expr: up{job="mc-edge"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "mc-edge is not responding"
+          description: "Prometheus cannot scrape mc-edge. Players cannot connect."
+
+      - alert: McBackendDown
+        expr: mcedge_backend_up == 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "Backend {{ $labels.backend }} in pool {{ $labels.pool }} is down"
+          description: "Health checks have failed for over a minute."
+
+      - alert: McPoolEmpty
+        expr: sum by (pool) (mcedge_backend_up) == 0
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "No healthy backends in pool {{ $labels.pool }}"
+          description: "Players routed to this pool are being told the server is offline."
+
+      - alert: McBackendSlow
+        expr: mcedge_backend_latency_seconds > 1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Backend {{ $labels.backend }} is slow to answer"
+          description: "The health check round trip has been over one second for 5 minutes. The server may be lagging."
+
+      - alert: McManyRejectedConnections
+        expr: sum(rate(mcedge_rejected_total{reason=~"rate_limited|too_many_connections|bad_packet"}[5m])) > 5
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "mc-edge is rejecting many connections"
+          description: "More than 5 connections per second have been rejected for 5 minutes. This may be a flood or a scanner."
+
+      - alert: McBackendFailingChecks
+        expr: rate(mcedge_health_checks_total{result="fail"}[5m]) > 0
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Health checks keep failing in pool {{ $labels.pool }}"
