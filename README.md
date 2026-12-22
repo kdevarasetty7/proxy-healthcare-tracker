@@ -4,7 +4,7 @@ A small Minecraft Java **edge proxy** in one Python file. It sits in front of yo
 
 The program itself is named **mc-edge**: that is the name you will see in its logs and metrics (`mcedge_...`).
 
-- **Zero dependencies.** Python 3.9+ standard library only. One file: `proxy.py`.
+- **Zero dependencies.** Python 3.9+ standard library only. One file: `mc_edge.py`.
 - **Handshake-aware routing.** Send `play.example.com` to your lobbies and `bedwars.example.com` to another pool, with `*.wildcards` and a default pool.
 - **Lobby pools.** `least_connections`, `round_robin` or `first` (failover order). A backend that refuses connections is skipped for a cooldown, and players are told "server is offline" instead of a timeout.
 - **Server-list pings answered locally.** Your MOTD, a live player count, a favicon. The backend never sees ping traffic. Or forward pings to the backend instead.
@@ -28,8 +28,8 @@ The program itself is named **mc-edge**: that is the name you will see in its lo
 git clone https://github.com/kdevarasetty7/proxy-healthcare-tracker
 cd proxy-healthcare-tracker
 cp config.example.json config.json     # edit pools, routes and the MOTD
-python3 proxy.py --check               # validates the config
-python3 proxy.py                       # runs it (Ctrl+C or SIGTERM to stop)
+python3 mc_edge.py --check               # validates the config
+python3 mc_edge.py                       # runs it (Ctrl+C or SIGTERM to stop)
 ```
 
 Players connect to the `listen` address. Point your DNS records (`play.example.com`, `bedwars.example.com`) at the machine, and open only the `listen` port to the internet. Keep `metrics_listen` on `127.0.0.1`.
@@ -164,7 +164,7 @@ After=network.target
 
 [Service]
 WorkingDirectory=/opt/mc-edge
-ExecStart=/usr/bin/python3 /opt/mc-edge/proxy.py -c /opt/mc-edge/config.json
+ExecStart=/usr/bin/python3 /opt/mc-edge/mc_edge.py -c /opt/mc-edge/config.json
 Restart=always
 User=mcedge
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -179,7 +179,7 @@ Then `sudo systemctl enable --now mc-edge`. The `CAP_NET_BIND_SERVICE` line only
 ## Tests
 
 ```bash
-python3 -m unittest -v test_proxy
+python3 -m unittest -v test_mc_edge
 ```
 
 45 tests start the real proxy against fake backends and fake clients: handshake parsing, routing, wildcards, failover and cooldown, active health checks (dead, hung and recovering backends), readiness endpoints, load balancing, status answers, PROXY protocol, HTTP passthrough, rate limits, timeouts, malformed packets, metrics and logs. They use the documented Java Edition packet layout. They do not use a real Minecraft client, so please try one before relying on it, and open an issue if something differs.

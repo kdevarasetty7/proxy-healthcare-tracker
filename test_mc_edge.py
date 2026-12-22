@@ -4,7 +4,7 @@ import json
 import struct
 import unittest
 
-import proxy as mc
+import mc_edge as mc
 
 SIGNATURE = b"\r\n\r\n\x00\r\nQUIT\n"
 
