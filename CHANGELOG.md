@@ -4,7 +4,7 @@
 - Module renamed to `mc_edge.py` and packaged: `pip install .` gives an `mc-edge` command
 - IPv6 clients are limited per network (`ipv6_limit_prefix`, default /64) so rotating addresses cannot dodge limits
 - Dockerfile, `docker-compose.yml` and `config.docker.example.json`
-- GitHub Actions: tests on Python 3.9 to 3.13, lint, config validation
+- GitHub Actions: tests on Python 3.10 to 3.13, lint, config validation
 - CLI and config tests (52 tests in total)
 - Cleaner config error messages
 

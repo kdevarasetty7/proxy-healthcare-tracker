@@ -16,7 +16,7 @@ It does NOT decrypt traffic, verify accounts, or replace Velocity/BungeeCord.
 Player names are logged as claimed by the client: Minecraft authentication
 happens later, between the client and the backend, and is encrypted.
 
-Python 3.9+, standard library only.
+Python 3.10+, standard library only.
 """
 import argparse
 import asyncio

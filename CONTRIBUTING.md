@@ -11,7 +11,7 @@ ruff check --isolated --select F,E9,B --ignore B023,B905 mc_edge.py test_mc_edge
 ```
 
 - Add a test for every behaviour you add or fix. The tests start the real proxy against fake backends, so they are quick to write: copy one that is close to yours.
-- Keep it standard library only, and keep it working on Python 3.9.
+- Keep it standard library only, and keep it working on Python 3.10.
 - Anything that comes from a client (hostnames, names, versions) must never become a metric label. That would let a hostile client grow memory without limit.
 - If you change a setting, update `config.example.json`, the configuration table in the README, and `CHANGELOG.md`.
 

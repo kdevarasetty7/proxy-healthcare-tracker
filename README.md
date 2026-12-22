@@ -1,7 +1,7 @@
 # proxy-healthcare-tracker
 
 [![tests](https://github.com/kdevarasetty7/proxy-healthcare-tracker/actions/workflows/tests.yml/badge.svg)](https://github.com/kdevarasetty7/proxy-healthcare-tracker/actions/workflows/tests.yml)
-![python](https://img.shields.io/badge/python-3.9%2B-blue)
+![python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 ![license](https://img.shields.io/badge/license-GPL--3.0-blue)
 
@@ -9,7 +9,7 @@ A small Minecraft Java **edge proxy** in one Python file. It sits in front of yo
 
 The program itself is named **mc-edge**: that is the name you will see in its logs and metrics (`mcedge_...`).
 
-- **Zero dependencies.** Python 3.9 or newer, standard library only. One file: `mc_edge.py`. (Tested locally on 3.11 to 3.13; CI runs 3.9 to 3.13.)
+- **Zero dependencies.** Python 3.10 or newer, standard library only. One file: `mc_edge.py`. (CI runs 3.10 to 3.13.)
 - **Handshake-aware routing.** Send `play.example.com` to your lobbies and `bedwars.example.com` to another pool, with `*.wildcards` and a default pool.
 - **Lobby pools.** `least_connections`, `round_robin` or `first` (failover order). A backend that refuses connections is skipped for a cooldown, and players are told "server is offline" instead of a timeout.
 - **Server-list pings answered locally.** Your MOTD, a live player count, a favicon. The backend never sees ping traffic. Or forward pings to the backend instead.
