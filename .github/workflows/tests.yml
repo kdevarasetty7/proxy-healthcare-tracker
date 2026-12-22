@@ -20,6 +20,7 @@ jobs:
         run: |
           python mc_edge.py --check -c config.example.json
           python mc_edge.py --check -c config.docker.example.json
+          python mc_edge.py --check -c config.velocity.example.json
       - name: Run the tests
         run: python -m unittest -v test_mc_edge
       - name: Install as a package
@@ -40,5 +41,5 @@ jobs:
         run: ruff check --isolated --select F,E9,B --ignore B023,B905 mc_edge.py test_mc_edge.py
       - name: Data files are valid
         run: |
-          python -c "import json; [json.load(open(f)) for f in ('config.example.json', 'config.docker.example.json')]"
+          python -c "import json; [json.load(open(f)) for f in ('config.example.json', 'config.docker.example.json', 'config.velocity.example.json')]"
           python -c "import yaml; [yaml.safe_load(open(f)) for f in ('alerts.example.yml', 'docker-compose.yml')]"

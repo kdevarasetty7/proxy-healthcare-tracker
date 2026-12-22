@@ -83,6 +83,14 @@ def make_cfg(**over):
     return mc.build_config(cfg)
 
 
+async def closed_by_proxy(r):
+    """True if the proxy hung up on us: either a clean close or a connection reset."""
+    try:
+        return await asyncio.wait_for(r.read(10), 3) == b""
+    except ConnectionResetError:
+        return True
+
+
 async def read_status_response(r):
     _, body = await mc.read_packet(r, 40000)
     pid, pos = mc.parse_varint(body, 0)
@@ -194,6 +202,8 @@ class ParsingTests(unittest.TestCase):
             {"pools": {"lobby": {"backends": ["a:1"], "check": "ping"}}},
             {"pools": {"lobby": {"backends": ["a:1"]}}, "health_check": {"interval": 0}},
             {"pools": {"lobby": {"backends": ["a:1"]}}, "health_check": {"enabled": "yes"}},
+            {"pools": {"lobby": {"backends": ["a:1"]}}, "blocked_ips": ["300.1.1.1"]},
+            {"pools": {"lobby": {"backends": ["a:1"]}}, "blocked_ips": "1.2.3.4"},
         ]
         for case in bad:
             with self.assertRaises(mc.ConfigError, msg=str(case)):
@@ -783,6 +793,231 @@ class HealthTests(ProxyTestCase):
                 self.assertNotIn(n, seen, msg="metric lines are split apart: %s" % n)
                 seen.append(n)
         await a.stop(); await b.stop()
+
+
+class BlockListTests(ProxyTestCase):
+    def test_is_blocked_matches_addresses_and_networks(self):
+        p = mc.Proxy(make_cfg(blocked_ips=["203.0.113.0/24", "198.51.100.7", "2001:db8::/32"]))
+        for blocked in ("203.0.113.1", "203.0.113.254", "198.51.100.7", "2001:db8:1::5"):
+            self.assertTrue(p.is_blocked(blocked), blocked)
+        for fine in ("203.0.114.1", "198.51.100.8", "2001:db9::1", "10.0.0.1", "not-an-ip"):
+            self.assertFalse(p.is_blocked(fine), fine)
+
+    async def test_blocked_client_is_dropped_before_anything_else(self):
+        b = await FakeBackend().start()
+        await self.start_proxy(pools={"lobby": {"backends": [b.addr]}}, blocked_ips=["127.0.0.0/8"])
+        r, w = await self.connect()
+        w.write(handshake() + login_start())
+        await w.drain()
+        self.assertTrue(await closed_by_proxy(r))
+        self.assertEqual(b.connections, 0)
+        self.assertIn('mcedge_rejected_total{reason="blocked"} 1', await self.http_get("/metrics"))
+        w.close()
+        await b.stop()
+
+    async def test_other_networks_are_not_affected(self):
+        b = await FakeBackend().start()
+        await self.start_proxy(pools={"lobby": {"backends": [b.addr]}}, blocked_ips=["203.0.113.0/24"])
+        r, w = await self.connect()
+        w.write(handshake() + login_start())
+        await w.drain()
+        self.assertEqual(await asyncio.wait_for(r.readexactly(7), 3), b"WELCOME")
+        w.close()
+        await b.stop()
+
+
+class ReloadTests(ProxyTestCase):
+    async def login_tag(self, size=1):
+        r, w = await self.connect()
+        w.write(handshake() + login_start())
+        await w.drain()
+        tag = await asyncio.wait_for(r.readexactly(size), 3)
+        return tag, r, w
+
+    async def test_reload_changes_routing_and_keeps_players_connected(self):
+        a, b = await FakeBackend(b"A").start(), await FakeBackend(b"B").start()
+        await self.start_proxy(pools={"lobby": {"backends": [a.addr]}})
+        tag, r, w = await self.login_tag()
+        self.assertEqual(tag, b"A")
+        self.proxy.reload(make_cfg(pools={"lobby": {"backends": [b.addr]}}))
+        tag2, r2, w2 = await self.login_tag()
+        self.assertEqual(tag2, b"B")                                  # new players follow the new config
+        w.write(b"still-here")                                        # the old player is untouched
+        await w.drain()
+        self.assertEqual(await asyncio.wait_for(r.readexactly(10), 3), b"still-here")
+        w.close(); w2.close()
+        await a.stop(); await b.stop()
+
+    async def test_reload_keeps_backend_state_for_unchanged_backends(self):
+        a, b = await FakeBackend().start(), await FakeBackend().start()
+        await self.start_proxy(pools={"lobby": {"backends": [a.addr]}})
+        before = self.proxy.pools["lobby"].backends[0]
+        before.active = 3
+        self.proxy.reload(make_cfg(pools={"lobby": {"backends": [a.addr, b.addr]}}))
+        after = self.proxy.pools["lobby"].backends
+        self.assertIs(after[0], before)
+        self.assertEqual(after[0].active, 3)
+        self.assertEqual(after[1].active, 0)
+        await a.stop(); await b.stop()
+
+    async def test_reload_updates_routes_status_and_limits(self):
+        a, b = await FakeBackend(b"A").start(), await FakeBackend(b"B").start()
+        await self.start_proxy(pools={"lobby": {"backends": [a.addr]}, "other": {"backends": [b.addr]}})
+        self.proxy.reload(make_cfg(pools={"lobby": {"backends": [a.addr]}, "other": {"backends": [b.addr]}},
+                                   routes={"other.example.com": "other"}, status={"motd": "after reload"},
+                                   max_connections_per_ip=1))
+        r, w = await self.connect()
+        w.write(handshake(host="other.example.com") + login_start())
+        await w.drain()
+        self.assertEqual(await asyncio.wait_for(r.readexactly(1), 3), b"B")
+        r2, w2 = await self.connect()                                 # a second connection from this IP: over the new limit
+        self.assertEqual(await asyncio.wait_for(r2.read(10), 3), b"")
+        self.assertEqual(json.loads(self.proxy.status_json(47))["description"]["text"], "after reload")
+        w.close(); w2.close()
+        await a.stop(); await b.stop()
+
+    async def test_reload_reports_settings_that_need_a_restart(self):
+        await self.start_proxy()
+        port_before = self.proxy.port
+        ignored = self.proxy.reload(make_cfg(listen="127.0.0.1:45999", metrics_listen="127.0.0.1:45998",
+                                             log={"stdout": False, "file": "/tmp/other.log"}))
+        self.assertEqual(sorted(ignored), ["listen", "log.file/log.stdout", "metrics_listen"])
+        self.assertEqual(self.proxy.port, port_before)
+        self.assertEqual(self.proxy.cfg["listen"], "127.0.0.1:0")
+        self.assertIsNone(self.proxy.cfg["log"]["file"])
+
+    async def test_reload_can_start_and_stop_health_checks(self):
+        sb = await StatusBackend(online=4).start()
+        await self.start_proxy(pools={"lobby": {"backends": [sb.addr]}})
+        self.assertIsNone(self.proxy._health)
+        self.proxy.reload(make_cfg(pools={"lobby": {"backends": [sb.addr]}},
+                                   health_check={"enabled": True, "interval": 0.2, "timeout": 1}))
+        for _ in range(20):
+            await asyncio.sleep(0.1)
+            if self.proxy.pools["lobby"].backends[0].healthy:
+                break
+        self.assertTrue(self.proxy.pools["lobby"].backends[0].healthy)
+        self.assertIsNotNone(self.proxy._health)
+        self.proxy.reload(make_cfg(pools={"lobby": {"backends": [sb.addr]}}))
+        self.assertIsNone(self.proxy._health)
+        await sb.stop()
+
+    async def test_reload_new_block_list_applies_to_new_connections(self):
+        b = await FakeBackend().start()
+        await self.start_proxy(pools={"lobby": {"backends": [b.addr]}})
+        self.proxy.reload(make_cfg(pools={"lobby": {"backends": [b.addr]}}, blocked_ips=["127.0.0.1"]))
+        r, w = await self.connect()
+        w.write(handshake() + login_start())
+        await w.drain()
+        self.assertTrue(await closed_by_proxy(r))
+        self.assertEqual(b.connections, 0)
+        w.close()
+        await b.stop()
+
+
+import os as _os
+import signal as _signal
+
+
+@unittest.skipUnless(hasattr(_signal, "SIGHUP"), "needs SIGHUP (not available on Windows)")
+class SighupEndToEndTest(unittest.TestCase):
+    """Starts the real program, edits its config file and sends SIGHUP, like an admin would."""
+
+    @staticmethod
+    def free_port():
+        import socket
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    @staticmethod
+    def motd(port):
+        import socket
+        with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+            sock.sendall(handshake(state=1) + mc.mc_packet(mc.mc_varint(0)))
+            buf = b""
+            while True:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    raise ConnectionError("closed")
+                buf += chunk
+                try:
+                    length, pos = mc.parse_varint(buf, 0)
+                except mc.ProtocolError:
+                    continue
+                if len(buf) >= pos + length:
+                    break
+            body = buf[pos:pos + length]
+            pid, p = mc.parse_varint(body, 0)
+            return json.loads(mc.parse_string(body, p, 40000)[0])["description"]["text"]
+
+    def wait_for_motd(self, port, expected, seconds=5):
+        import time
+        deadline, last = time.time() + seconds, None
+        while time.time() < deadline:
+            try:
+                last = self.motd(port)
+                if last == expected:
+                    return
+            except OSError:
+                pass
+            time.sleep(0.1)
+        self.fail("expected MOTD %r, last saw %r" % (expected, last))
+
+    def test_sighup_reloads_and_a_typo_keeps_the_old_config(self):
+        import subprocess, sys, tempfile
+        port = self.free_port()
+        path = _os.path.join(tempfile.mkdtemp(), "config.json")
+
+        def write(text):
+            with open(path, "w") as f:
+                f.write(text)
+
+        def config(motd):
+            return json.dumps({"listen": "127.0.0.1:%d" % port, "metrics_listen": None,
+                               "health_check": {"enabled": False}, "status": {"motd": motd},
+                               "pools": {"lobby": {"backends": ["127.0.0.1:1"]}}})
+
+        write(config("before"))
+        here = _os.path.dirname(_os.path.abspath(__file__))
+        proc = subprocess.Popen([sys.executable, _os.path.join(here, "mc_edge.py"), "-c", path],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            self.wait_for_motd(port, "before")
+            write(config("after"))
+            proc.send_signal(_signal.SIGHUP)
+            self.wait_for_motd(port, "after")
+            write("{ this is a typo")
+            proc.send_signal(_signal.SIGHUP)
+            import time
+            time.sleep(0.5)
+            self.assertIsNone(proc.poll(), "the proxy must survive a bad config")
+            self.assertEqual(self.motd(port), "after")                # still the last good config
+        finally:
+            proc.terminate()
+            out = proc.communicate(timeout=10)[0]
+        events = [json.loads(l)["event"] for l in out.splitlines() if l.startswith("{")]
+        self.assertEqual(events.count("reload"), 1)
+        self.assertEqual(events.count("reload_failed"), 1)
+
+
+class DocsTests(unittest.TestCase):
+    def test_every_full_config_in_the_getting_started_guide_is_valid(self):
+        import re
+        here = _os.path.dirname(_os.path.abspath(__file__))
+        text = open(_os.path.join(here, "GETTING-STARTED.md"), encoding="utf-8").read()
+        blocks = re.findall(r"```json\n(.*?)```", text, re.S)
+        full = [b for b in blocks if '"pools"' in b]
+        self.assertGreaterEqual(len(full), 1)
+        for block in full:
+            mc.build_config(json.loads(block))
+
+    def test_all_shipped_example_configs_are_valid(self):
+        here = _os.path.dirname(_os.path.abspath(__file__))
+        names = [n for n in _os.listdir(here) if n.startswith("config.") and n.endswith(".example.json")]
+        self.assertGreaterEqual(len(names), 3)
+        for n in names:
+            mc.load_config(_os.path.join(here, n))
 
 
 if __name__ == "__main__":

@@ -33,7 +33,7 @@ import struct
 import sys
 import time
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 MAX_HANDSHAKE_PACKET = 2048
 MAX_LOGIN_PACKET = 16384
@@ -51,6 +51,7 @@ DEFAULTS = {
     "max_connections": 5000,
     "max_connections_per_ip": 5,
     "ipv6_limit_prefix": 64,
+    "blocked_ips": [],
     "rate_limit": {"connections": 10, "per_seconds": 10.0},
     "proxy_protocol": False,
     "reject_unknown_hosts": False,
@@ -318,6 +319,14 @@ def build_config(user):
     num("health_check.interval", hc["interval"], 0)
     num("health_check.timeout", hc["timeout"], 0)
 
+    if not isinstance(cfg["blocked_ips"], list):
+        raise ConfigError("blocked_ips must be a list of IP addresses or networks")
+    for entry in cfg["blocked_ips"]:
+        try:
+            ipaddress.ip_network(entry, strict=False)
+        except (ValueError, TypeError):
+            raise ConfigError("blocked_ips: %r is not an IP address or network (like 203.0.113.0/24)" % (entry,)) from None
+
     parse_addr(cfg["listen"], "listen")
     if cfg["metrics_listen"]:
         parse_addr(cfg["metrics_listen"], "metrics_listen")
@@ -487,22 +496,8 @@ class Proxy:
         self.cfg = cfg
         self.metrics = Metrics()
         self.log = Log(cfg["log"])
-        self.pools = {n: Pool(n, p, cfg["proxy_protocol"], "tcp" if n == cfg["http_pool"] else "status")
-                      for n, p in cfg["pools"].items()}
-        self.routes = {}
-        self.wildcards = []
-        for host, pool in cfg["routes"].items():
-            if host.startswith("_"):
-                continue
-            host = host.lower().rstrip(".")
-            if host.startswith("*."):
-                self.wildcards.append((host[1:], pool))
-            else:
-                self.routes[host] = pool
-        self.favicon = None
-        if cfg["status"]["favicon_file"]:
-            with open(cfg["status"]["favicon_file"], "rb") as f:
-                self.favicon = "data:image/png;base64," + base64.b64encode(f.read()).decode()
+        self.pools, self.routes, self.wildcards, self.favicon, self.blocked = {}, {}, [], None, []
+        self._load_dynamic()
         self.connections = 0
         self.players = 0
         self.per_ip = collections.Counter()
@@ -514,6 +509,64 @@ class Proxy:
         self._sweeper = None
         self._health = None
         self.started = time.time()
+
+    def _load_dynamic(self, old=None):
+        """Build everything a reload can change: pools, routes, favicon and the block list.
+        `old` maps (pool, backend) to existing Backend objects so a reload keeps their
+        health state and connection counts instead of resetting them."""
+        cfg, old = self.cfg, old or {}
+        pools = {}
+        for n, p in cfg["pools"].items():
+            pool = Pool(n, p, cfg["proxy_protocol"], "tcp" if n == cfg["http_pool"] else "status")
+            for i, b in enumerate(pool.backends):
+                if (n, b.label) in old:
+                    pool.backends[i] = old[(n, b.label)]
+            pools[n] = pool
+        routes, wildcards = {}, []
+        for host, pool in cfg["routes"].items():
+            if host.startswith("_"):
+                continue
+            host = host.lower().rstrip(".")
+            if host.startswith("*."):
+                wildcards.append((host[1:], pool))
+            else:
+                routes[host] = pool
+        favicon = None
+        if cfg["status"]["favicon_file"]:
+            with open(cfg["status"]["favicon_file"], "rb") as f:
+                favicon = "data:image/png;base64," + base64.b64encode(f.read()).decode()
+        self.pools, self.routes, self.wildcards, self.favicon = pools, routes, wildcards, favicon
+        self.blocked = [ipaddress.ip_network(x, strict=False) for x in cfg["blocked_ips"]]
+
+    def reload(self, new_cfg):
+        """Apply a new config without dropping anyone. Returns the settings that could not be
+        applied live (they need a restart). Players already connected are not affected."""
+        old = {(n, b.label): b for n, p in self.pools.items() for b in p.backends}
+        ignored = [k for k in ("listen", "metrics_listen") if new_cfg[k] != self.cfg[k]]
+        if (new_cfg["log"]["file"], new_cfg["log"]["stdout"]) != (self.cfg["log"]["file"], self.cfg["log"]["stdout"]):
+            ignored.append("log.file/log.stdout")
+        new_cfg["listen"], new_cfg["metrics_listen"] = self.cfg["listen"], self.cfg["metrics_listen"]
+        new_cfg["log"]["file"], new_cfg["log"]["stdout"] = self.cfg["log"]["file"], self.cfg["log"]["stdout"]
+        self.cfg = new_cfg
+        self.log.status = new_cfg["log"]["status"]
+        self._load_dynamic(old)
+        if new_cfg["health_check"]["enabled"]:
+            if self._health is None:
+                self._health = asyncio.ensure_future(self._health_loop())
+            asyncio.ensure_future(self._check_all())   # check new backends straight away
+        elif self._health is not None:
+            self._health.cancel()
+            self._health = None
+        return ignored
+
+    def is_blocked(self, ip):
+        if not self.blocked:
+            return False
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        return any(addr in net for net in self.blocked)
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -709,6 +762,10 @@ class Proxy:
     async def handle(self, reader, writer):
         peer = writer.get_extra_info("peername") or ("?", 0)
         ip = norm_ip(peer[0])
+        if self.is_blocked(ip):
+            self.reject(ip, "blocked")
+            await close_writer(writer)
+            return
         key = client_key(ip, self.cfg["ipv6_limit_prefix"])  # what the limits count, not the log
         reason = self.admit(key)
         if reason:
@@ -949,7 +1006,7 @@ class Proxy:
 # Entry point
 # --------------------------------------------------------------------------
 
-async def run(cfg):
+async def run(cfg, config_path=None):
     proxy = Proxy(cfg)
     await proxy.start()
     proxy.log.event("start", version=VERSION, listen=cfg["listen"], metrics=cfg["metrics_listen"],
@@ -961,6 +1018,25 @@ async def run(cfg):
             loop.add_signal_handler(sig, stop.set)
         except (NotImplementedError, RuntimeError):
             pass  # Windows
+
+    def reload_from_file():
+        try:
+            new_cfg = load_config(config_path)
+        except ConfigError as e:      # a typo must never take the proxy down: keep the old config
+            proxy.log.event("reload_failed", error=str(e))
+            return
+        try:
+            ignored = proxy.reload(new_cfg)
+        except Exception as e:
+            proxy.log.event("reload_failed", error=repr(e))
+            return
+        proxy.log.event("reload", pools=list(new_cfg["pools"]), needs_restart=ignored)
+
+    if config_path and hasattr(signal, "SIGHUP"):
+        try:
+            loop.add_signal_handler(signal.SIGHUP, reload_from_file)
+        except (NotImplementedError, RuntimeError):
+            pass
     try:
         await stop.wait()
     finally:
@@ -983,7 +1059,7 @@ def main(argv=None):
         print("Config OK")
         return 0
     try:
-        asyncio.run(run(cfg))
+        asyncio.run(run(cfg, args.config))
     except OSError as e:
         print("Could not start: %s" % e, file=sys.stderr)
         return 1
