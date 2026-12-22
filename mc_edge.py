@@ -132,7 +132,7 @@ def parse_string(buf, pos, max_bytes):
     try:
         return buf[pos:pos + n].decode("utf-8"), pos + n
     except UnicodeDecodeError:
-        raise ProtocolError("string is not utf-8")
+        raise ProtocolError("string is not utf-8") from None
 
 
 def mc_string_value(buf, pos):

@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mc-edge"
+version = "1.1.0"
+description = "Minimal Minecraft Java edge proxy and backend health tracker: hostname routing, lobby pools, status answers, health checks, Prometheus metrics."
+readme = "README.md"
+requires-python = ">=3.9"
+keywords = ["minecraft", "proxy", "health-check", "prometheus", "load-balancer", "lobby"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Topic :: Games/Entertainment",
+  "Topic :: System :: Networking :: Monitoring",
+  "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+  "Operating System :: OS Independent",
+]
+
+[project.urls]
+Homepage = "https://github.com/kdevarasetty7/proxy-healthcare-tracker"
+Issues = "https://github.com/kdevarasetty7/proxy-healthcare-tracker/issues"
+
+[project.scripts]
+mc-edge = "mc_edge:main"
+
+[tool.setuptools]
+py-modules = ["mc_edge"]
