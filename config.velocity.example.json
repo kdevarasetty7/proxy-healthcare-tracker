@@ -1,0 +1,28 @@
+{
+  "_comment": "mc-edge in front of a Velocity proxy (for example the one from minecraft-network-template).",
+  "_how": "Move Velocity to 127.0.0.1:25577 in velocity.toml (bind = \"127.0.0.1:25577\"), then let mc-edge own port 25565.",
+
+  "listen": "0.0.0.0:25565",
+  "metrics_listen": "127.0.0.1:9100",
+
+  "_proxy_protocol": "Leave this false unless Velocity has haproxy-protocol = true. Turning it on makes Velocity reject any connection without the header, and I have not tested it with EaglerXServer.",
+  "proxy_protocol": false,
+
+  "status": {
+    "mode": "passthrough",
+    "_why": "Velocity and your plugins answer the server list, so mc-edge forwards pings instead of inventing its own."
+  },
+
+  "default_pool": "network",
+  "pools": {
+    "network": { "strategy": "first", "backends": ["127.0.0.1:25577"] }
+  },
+
+  "_eaglercraft": "Eaglercraft browser clients connect with an HTTP request on the same port. This sends them to the same Velocity (which runs EaglerXServer).",
+  "http_pool": "network",
+
+  "max_connections_per_ip": 8,
+  "rate_limit": { "connections": 20, "per_seconds": 10 },
+
+  "health_check": { "enabled": true, "interval": 10, "timeout": 2 }
+}
