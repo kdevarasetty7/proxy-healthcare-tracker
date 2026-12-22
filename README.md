@@ -15,9 +15,13 @@ The program itself is named **mc-edge**: that is the name you will see in its lo
 - **Server-list pings answered locally.** Your MOTD, a live player count, a favicon. The backend never sees ping traffic. Or forward pings to the backend instead.
 - **Logs who connects.** JSON lines with IP, claimed player name, hostname, client protocol, pool and backend.
 - **Active health checks.** Every backend is pinged on a timer, so a crashed or hung server is noticed and skipped *before* a player hits it, and you can alert on it.
+- **Change settings without restarting.** Edit the config and send a reload signal: nobody is disconnected, and a typo keeps the old settings.
+- **IP block list** for known bad addresses or whole networks.
 - **Monitoring endpoints.** Prometheus `/metrics`, `/healthz` (liveness), `/readyz` (readiness) and a JSON `/status` summary. An example alert rules file is included.
 - **Basic protection.** Per-IP connection cap, per-IP rate limit, handshake and idle timeouts, packet size limits, name sanity check, and a global connection cap.
 - **Real client IPs for backends** via PROXY protocol v2 (optional, per pool).
+
+**New here?** Read [`GETTING-STARTED.md`](GETTING-STARTED.md), a step-by-step guide for server owners.
 
 ## When to use it
 
@@ -96,6 +100,7 @@ Everything the client sent is forwarded unchanged, so the backend sees a normal 
 | `backend_cooldown` | `10` | Seconds a failed backend is tried last |
 | `max_connections` | `5000` | Global cap on open connections |
 | `max_connections_per_ip` | `5` | Open connections allowed per client |
+| `blocked_ips` | `[]` | Addresses or networks to refuse, like `["203.0.113.7", "198.51.100.0/24"]`. Checked before anything else. Fine for a few hundred entries; for thousands use your firewall |
 | `ipv6_limit_prefix` | `64` | IPv6 clients are counted by network of this size (a /64 is one home or one machine), so rotating addresses inside a block does not dodge the limits |
 | `rate_limit` | `10` per `10` s | New connections allowed per IP per window |
 | `proxy_protocol` | `false` | Send a PROXY protocol v2 header to backends (a pool can override it) |
@@ -168,6 +173,17 @@ curl -s http://127.0.0.1:9100/readyz
 
 `alerts.example.yml` has ready-made Prometheus alert rules (proxy down, backend down, pool empty, slow backend, many rejected connections). They are checked for valid YAML only. I have not run them through `promtool`, so run `promtool check rules alerts.example.yml` before using them.
 
+## Reloading the config
+
+```bash
+sudo systemctl reload mc-edge      # with the included service file
+kill -HUP <process id>             # or by hand
+```
+
+Pools, backends, routes, the MOTD and favicon, limits, the block list, PROXY protocol, health checks and log verbosity all apply immediately to **new** connections. Players who are already connected are not touched, and backends that did not change keep their health state and connection counts. If the new file has an error, mc-edge logs `reload_failed` and keeps running on the old settings. Changing `listen`, `metrics_listen` or the log destination needs a restart, and a reload tells you so in the log (`needs_restart`).
+
+Reload uses a Unix signal, so it is not available on Windows.
+
 ## Docker
 
 ```bash
@@ -204,25 +220,7 @@ Passthrough is tested with a fake web backend only. I have not tested it against
 
 ## Run it as a service (systemd)
 
-```ini
-# /etc/systemd/system/mc-edge.service
-[Unit]
-Description=mc-edge Minecraft edge proxy
-After=network.target
-
-[Service]
-WorkingDirectory=/opt/mc-edge
-ExecStart=/usr/bin/python3 /opt/mc-edge/mc_edge.py -c /opt/mc-edge/config.json
-Restart=always
-User=mcedge
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-NoNewPrivileges=true
-
-[Install]
-WantedBy=multi-user.target
-```
-
-Then `sudo systemctl enable --now mc-edge`. The `CAP_NET_BIND_SERVICE` line only matters if you listen on a port below 1024.
+`mc-edge.service` is a ready-made unit with the install steps in its first lines. It adds `ExecReload`, so `systemctl reload mc-edge` applies config changes without disconnecting anyone, and it runs with basic hardening (no new privileges, read-only filesystem except its own folder). The file passes `systemd-analyze verify`, but I have not run it on a real server.
 
 ## Log files
 
@@ -244,11 +242,11 @@ Logs go to stdout by default, which suits systemd (`journalctl -u mc-edge`) and 
 python3 -m unittest -v test_mc_edge
 ```
 
-52 tests start the real proxy against fake backends and fake clients: handshake parsing, routing, wildcards, failover and cooldown, active health checks (dead, hung and recovering backends), readiness endpoints, load balancing, status answers, PROXY protocol, HTTP passthrough, rate limits, timeouts, malformed packets, IPv6 grouping, the command line, metrics and logs. They use the documented Java Edition packet layout. They do not use a real Minecraft client, so please try one before relying on it, and open an issue if something differs.
+64 tests start the real proxy against fake backends and fake clients: handshake parsing, routing, wildcards, failover and cooldown, active health checks (dead, hung and recovering backends), readiness endpoints, load balancing, status answers, PROXY protocol, HTTP passthrough, rate limits, timeouts, malformed packets, IPv6 grouping, the block list, live reload (including an end-to-end test that edits the config file and sends a real SIGHUP), the command line, the guide's example configs, metrics and logs. They use the documented Java Edition packet layout. They do not use a real Minecraft client, so please try one before relying on it, and open an issue if something differs.
 
 ## Using it with minecraft-network-template
 
-It works well in front of the network template's Velocity proxy: move Velocity to a private port (for example `127.0.0.1:25577`), point a pool at it, and let mc-edge own port 25565. You get hostname routing, status answers, limits and metrics in front of Velocity. If you turn on `proxy_protocol`, also set `haproxy-protocol = true` in `velocity.toml`, and remember that Eaglercraft needs the `http_pool` setup above.
+It works well in front of the network template's Velocity proxy: move Velocity to a private port (for example `127.0.0.1:25577`), point a pool at it, and let mc-edge own port 25565. You get hostname routing, status answers, limits and metrics in front of Velocity. `config.velocity.example.json` is a ready-made starting point for this setup (Velocity moved to `127.0.0.1:25577`). If you turn on `proxy_protocol`, also set `haproxy-protocol = true` in `velocity.toml`, and remember that Eaglercraft needs the `http_pool` setup above.
 
 ## License
 
