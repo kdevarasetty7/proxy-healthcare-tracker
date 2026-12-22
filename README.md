@@ -1,4 +1,4 @@
-# proxy-healthcare-tracker
+# proxy-healthcare-tracker (not beta-tested yet)
 
 [![tests](https://github.com/kdevarasetty7/proxy-healthcare-tracker/actions/workflows/tests.yml/badge.svg)](https://github.com/kdevarasetty7/proxy-healthcare-tracker/actions/workflows/tests.yml)
 ![python](https://img.shields.io/badge/python-3.10%2B-blue)
