@@ -1,4 +1,4 @@
-"""Tests for mc-edge. Run with:  python3 -m unittest -v test_proxy"""
+"""Tests for mc-edge. Run with:  python3 -m unittest -v test_mc_edge"""
 import asyncio
 import json
 import struct
@@ -155,6 +155,28 @@ class ParsingTests(unittest.TestCase):
         v6 = mc.proxy_protocol_v2("::1", 1, "::1", 2)
         self.assertEqual(struct.unpack(">H", v6[14:16])[0], 36)
 
+    def test_client_key_groups_ipv6_by_network(self):
+        self.assertEqual(mc.client_key("203.0.113.9"), "203.0.113.9")
+        a, b = mc.client_key("2001:db8:1:2::1"), mc.client_key("2001:db8:1:2:ffff:ffff:ffff:ffff")
+        self.assertEqual(a, b)
+        self.assertEqual(a, "2001:db8:1:2::/64")
+        self.assertNotEqual(a, mc.client_key("2001:db8:1:3::1"))
+        self.assertEqual(mc.client_key("2001:db8:1:2::1", 48), "2001:db8:1::/48")
+        self.assertEqual(mc.client_key("not-an-ip"), "not-an-ip")
+
+    def test_ipv6_neighbours_share_one_rate_limit(self):
+        p = mc.Proxy(make_cfg(rate_limit={"connections": 2, "per_seconds": 60}, max_connections_per_ip=50))
+        key = lambda ip: mc.client_key(ip, p.cfg["ipv6_limit_prefix"])
+        self.assertIsNone(p.admit(key("2001:db8::1")))
+        self.assertIsNone(p.admit(key("2001:db8::2")))
+        self.assertEqual(p.admit(key("2001:db8::3")), "rate_limited")   # same /64, third attempt
+        self.assertIsNone(p.admit(key("2001:db8:0:1::1")))               # a different /64 is unaffected
+
+    def test_ipv6_prefix_setting_is_validated(self):
+        for bad in (0, 129, "64", True, 6.5):
+            with self.assertRaises(mc.ConfigError, msg=repr(bad)):
+                mc.build_config({"pools": {"lobby": {"backends": ["a:1"]}}, "ipv6_limit_prefix": bad})
+
     def test_ipv4_mapped_normalised(self):
         self.assertEqual(mc.norm_ip("::ffff:1.2.3.4"), "1.2.3.4")
 
@@ -177,6 +199,50 @@ class ParsingTests(unittest.TestCase):
             with self.assertRaises(mc.ConfigError, msg=str(case)):
                 mc.build_config(case)
         mc.build_config({"pools": {"lobby": {"backends": ["a:1"]}}, "_comment": "ok"})
+
+
+class CliTests(unittest.TestCase):
+    def run_main(self, args):
+        import contextlib, io
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = mc.main(args)
+        return code, out.getvalue(), err.getvalue()
+
+    def write(self, text):
+        import os, tempfile
+        path = os.path.join(tempfile.mkdtemp(), "config.json")
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def test_check_accepts_the_shipped_example_config(self):
+        import os
+        example = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.example.json")
+        code, out, _ = self.run_main(["--check", "-c", example])
+        self.assertEqual((code, out.strip()), (0, "Config OK"))
+
+    def test_check_reports_bad_json_missing_file_and_bad_values(self):
+        code, _, err = self.run_main(["--check", "-c", self.write("{ nope")])
+        self.assertEqual(code, 2)
+        self.assertIn("not valid JSON", err)
+        code, _, err = self.run_main(["--check", "-c", "/definitely/not/here.json"])
+        self.assertEqual(code, 2)
+        self.assertIn("config.example.json", err)
+        code, _, err = self.run_main(["--check", "-c", self.write('{"pools":{"lobby":{"backends":["x"]}}}')])
+        self.assertEqual(code, 2)
+        self.assertIn("host:port", err)
+
+    def test_unknown_and_misspelled_settings_are_errors(self):
+        code, _, err = self.run_main(["--check", "-c", self.write(
+            '{"pools":{"lobby":{"backends":["a:1"]}},"max_connection_per_ip":3}')])
+        self.assertEqual(code, 2)
+        self.assertIn("unknown setting: max_connection_per_ip", err)
+
+    def test_comment_keys_are_ignored(self):
+        code, out, _ = self.run_main(["--check", "-c", self.write(
+            '{"_note":"hi","pools":{"lobby":{"_why":"x","backends":["a:1"]}}}')])
+        self.assertEqual(code, 0)
 
 
 class StatusTests(ProxyTestCase):

@@ -11,6 +11,7 @@
 
   "max_connections": 5000,
   "max_connections_per_ip": 5,
+  "ipv6_limit_prefix": 64,
   "rate_limit": { "connections": 10, "per_seconds": 10 },
 
   "proxy_protocol": false,

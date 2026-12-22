@@ -33,7 +33,7 @@ import struct
 import sys
 import time
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 MAX_HANDSHAKE_PACKET = 2048
 MAX_LOGIN_PACKET = 16384
@@ -50,6 +50,7 @@ DEFAULTS = {
     "backend_cooldown": 10.0,
     "max_connections": 5000,
     "max_connections_per_ip": 5,
+    "ipv6_limit_prefix": 64,
     "rate_limit": {"connections": 10, "per_seconds": 10.0},
     "proxy_protocol": False,
     "reject_unknown_hosts": False,
@@ -177,6 +178,18 @@ def norm_ip(s):
     return str(a)
 
 
+def client_key(ip, ipv6_prefix=64):
+    """The key used for per-client limits. IPv6 clients are grouped by network (a /64 by
+    default), so one person with a whole block of addresses cannot dodge the limits."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if a.version == 6:
+        return str(ipaddress.ip_network((a, ipv6_prefix), strict=False))
+    return ip
+
+
 def proxy_protocol_v2(src, sport, dst, dport):
     """PROXY protocol v2 header so backends can see the real client address."""
     try:
@@ -254,9 +267,9 @@ def parse_addr(value, what):
     try:
         port = int(port)
     except ValueError:
-        raise ConfigError("%s: bad port in %r" % (what, value))
+        raise ConfigError("%s: bad port in %r" % (what, value)) from None
     if not 0 <= port <= 65535:
-        raise ConfigError("%s: port out of range in %r" % (what, value))
+        raise ConfigError("%s: port out of range in %r" % (what, value)) from None
     return host, port
 
 
@@ -292,6 +305,9 @@ def build_config(user):
     num("backend_cooldown", cfg["backend_cooldown"], 0, allow_zero=True)
     num("max_connections", cfg["max_connections"], 0)
     num("max_connections_per_ip", cfg["max_connections_per_ip"], 0)
+    pref = cfg["ipv6_limit_prefix"]
+    if isinstance(pref, bool) or not isinstance(pref, int) or not 1 <= pref <= 128:
+        raise ConfigError("ipv6_limit_prefix must be a whole number from 1 to 128")
     num("rate_limit.connections", cfg["rate_limit"]["connections"], 0)
     num("rate_limit.per_seconds", cfg["rate_limit"]["per_seconds"], 0)
     num("status.max_players", cfg["status"]["max_players"], 0, allow_zero=True)
@@ -343,7 +359,9 @@ def build_config(user):
     if fav:
         if not os.path.isfile(fav):
             raise ConfigError("status.favicon_file not found: %s" % fav)
-        if len(base64.b64encode(open(fav, "rb").read())) > MAX_FAVICON_B64:
+        with open(fav, "rb") as f:
+            favicon_b64 = base64.b64encode(f.read())
+        if len(favicon_b64) > MAX_FAVICON_B64:
             raise ConfigError("status.favicon_file is too large (use a 64x64 PNG)")
     return cfg
 
@@ -353,9 +371,9 @@ def load_config(path):
         with open(path, "r", encoding="utf-8") as f:
             user = json.load(f)
     except FileNotFoundError:
-        raise ConfigError("config file %s not found. Copy config.example.json to config.json first." % path)
+        raise ConfigError("config file %s not found. Copy config.example.json to config.json first." % path) from None
     except json.JSONDecodeError as e:
-        raise ConfigError("%s is not valid JSON: %s" % (path, e))
+        raise ConfigError("%s is not valid JSON: %s" % (path, e)) from None
     return build_config(user)
 
 
@@ -691,13 +709,14 @@ class Proxy:
     async def handle(self, reader, writer):
         peer = writer.get_extra_info("peername") or ("?", 0)
         ip = norm_ip(peer[0])
-        reason = self.admit(ip)
+        key = client_key(ip, self.cfg["ipv6_limit_prefix"])  # what the limits count, not the log
+        reason = self.admit(key)
         if reason:
             self.reject(ip, reason)
             await close_writer(writer)
             return
         self.connections += 1
-        self.per_ip[ip] += 1
+        self.per_ip[key] += 1
         self.metrics.inc("mcedge_connections_total")
         try:
             await self.session(reader, writer, ip, peer)
@@ -712,9 +731,9 @@ class Proxy:
             self.log.event("error", ip=ip, error=repr(e))
         finally:
             self.connections -= 1
-            self.per_ip[ip] -= 1
-            if self.per_ip[ip] <= 0:
-                del self.per_ip[ip]
+            self.per_ip[key] -= 1
+            if self.per_ip[key] <= 0:
+                del self.per_ip[key]
             await close_writer(writer)
 
     async def session(self, reader, writer, ip, peer):

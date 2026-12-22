@@ -62,7 +62,8 @@ Everything the client sent is forwarded unchanged, so the backend sees a normal 
 | `idle_timeout` | `120` | Seconds of silence before a connection is closed |
 | `backend_cooldown` | `10` | Seconds a failed backend is tried last |
 | `max_connections` | `5000` | Global cap on open connections |
-| `max_connections_per_ip` | `5` | Open connections allowed per IP |
+| `max_connections_per_ip` | `5` | Open connections allowed per client |
+| `ipv6_limit_prefix` | `64` | IPv6 clients are counted by network of this size (a /64 is one home or one machine), so rotating addresses inside a block does not dodge the limits |
 | `rate_limit` | `10` per `10` s | New connections allowed per IP per window |
 | `proxy_protocol` | `false` | Send a PROXY protocol v2 header to backends (a pool can override it) |
 | `reject_unknown_hosts` | `false` | Refuse hostnames that match no route instead of using the default pool |
