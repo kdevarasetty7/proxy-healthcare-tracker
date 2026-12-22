@@ -1,10 +1,15 @@
 # proxy-healthcare-tracker
 
+[![tests](https://github.com/kdevarasetty7/proxy-healthcare-tracker/actions/workflows/tests.yml/badge.svg)](https://github.com/kdevarasetty7/proxy-healthcare-tracker/actions/workflows/tests.yml)
+![python](https://img.shields.io/badge/python-3.9%2B-blue)
+![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
+![license](https://img.shields.io/badge/license-GPL--3.0-blue)
+
 A small Minecraft Java **edge proxy** in one Python file. It sits in front of your servers, reads the first packets of every connection, and uses them to route players, answer server-list pings, log who connects, and expose metrics, before any real traffic is forwarded.
 
 The program itself is named **mc-edge**: that is the name you will see in its logs and metrics (`mcedge_...`).
 
-- **Zero dependencies.** Python 3.9+ standard library only. One file: `mc_edge.py`.
+- **Zero dependencies.** Python 3.9 or newer, standard library only. One file: `mc_edge.py`. (Tested locally on 3.11 to 3.13; CI runs 3.9 to 3.13.)
 - **Handshake-aware routing.** Send `play.example.com` to your lobbies and `bedwars.example.com` to another pool, with `*.wildcards` and a default pool.
 - **Lobby pools.** `least_connections`, `round_robin` or `first` (failover order). A backend that refuses connections is skipped for a cooldown, and players are told "server is offline" instead of a timeout.
 - **Server-list pings answered locally.** Your MOTD, a live player count, a favicon. The backend never sees ping traffic. Or forward pings to the backend instead.
@@ -14,6 +19,18 @@ The program itself is named **mc-edge**: that is the name you will see in its lo
 - **Basic protection.** Per-IP connection cap, per-IP rate limit, handshake and idle timeouts, packet size limits, name sanity check, and a global connection cap.
 - **Real client IPs for backends** via PROXY protocol v2 (optional, per pool).
 
+## When to use it
+
+| You want to... | Use |
+|----------------|-----|
+| Send `play.example.com` and `bedwars.example.com` to different server pools on one port | **mc-edge** |
+| Show a MOTD and live player count without waking your game server for every ping | **mc-edge** (local status) |
+| Know a backend is down *before* players hit it, with metrics and alerts | **mc-edge** (health checks) |
+| Keep a log of who connects to which hostname | **mc-edge** |
+| Move players between servers while they are playing, share chat, run plugins | **Velocity** or BungeeCord. mc-edge works well in front of them. |
+| Spread raw TCP load with no Minecraft knowledge | HAProxy or nginx `stream`. They cannot route by the hostname a player typed or answer pings with a live player count unless you add scripting. |
+| Survive a flood that fills your network link | Your host's DDoS protection. See below. |
+
 ## What it is not
 
 - **Not authentication.** Minecraft logins are verified later, between the client and the backend, and are encrypted. mc-edge only sees the name the client *claims*. Treat logged names as claims, never as proof.
@@ -21,6 +38,22 @@ The program itself is named **mc-edge**: that is the name you will see in its lo
 - **Not a Velocity or BungeeCord replacement.** It does not move players between servers after they connect. It decides where a connection goes once, at login.
 - **Not benchmarked.** It relays bytes with asyncio, which is plenty for a small or medium network. For thousands of players per proxy use something built for it (Velocity, HAProxy).
 - **Java Edition only.** Pre-1.7 "legacy" pings are not supported. Bedrock is not supported.
+
+## Install
+
+Pick one. All three run the same single file.
+
+```bash
+# 1. Just run the file (nothing to install)
+python3 mc_edge.py -c config.json
+
+# 2. Install the command
+pip install .
+mc-edge -c config.json
+
+# 3. Docker (see the Docker section)
+docker compose up -d --build
+```
 
 ## Quick start
 
@@ -135,6 +168,20 @@ curl -s http://127.0.0.1:9100/readyz
 
 `alerts.example.yml` has ready-made Prometheus alert rules (proxy down, backend down, pool empty, slow backend, many rejected connections). They are checked for valid YAML only. I have not run them through `promtool`, so run `promtool check rules alerts.example.yml` before using them.
 
+## Docker
+
+```bash
+cp config.docker.example.json config.json    # edit your pools and routes
+docker compose up -d --build
+docker compose logs -f
+```
+
+The compose file publishes the player port `25565` and keeps metrics on `127.0.0.1:9100` of the host. The container runs as an unprivileged user with a read-only filesystem and no extra capabilities, and Docker's own health check calls `/healthz`. Backends must be reachable from inside the container (a LAN address, a Docker network name or `host.docker.internal`, not `127.0.0.1`, which means the container itself).
+
+The Docker files are validated (`docker compose config`) but I have not built the image or run the container, because there was no Docker daemon available when I wrote them. If something fails, please open an issue with the output.
+
+If your logs only show the Docker gateway address instead of real player IPs, use `network_mode: host` instead of published ports (Linux only).
+
 ## Real player IPs (PROXY protocol)
 
 Behind a proxy, backends see mc-edge's address. Set `"proxy_protocol": true` (or per pool) and enable the matching option on the backend:
@@ -177,13 +224,27 @@ WantedBy=multi-user.target
 
 Then `sudo systemctl enable --now mc-edge`. The `CAP_NET_BIND_SERVICE` line only matters if you listen on a port below 1024.
 
+## Log files
+
+Logs go to stdout by default, which suits systemd (`journalctl -u mc-edge`) and Docker. If you set `log.file`, rotate it with logrotate using `copytruncate`, because mc-edge keeps the file open:
+
+```
+/var/log/mc-edge.log {
+    weekly
+    rotate 4
+    compress
+    missingok
+    copytruncate
+}
+```
+
 ## Tests
 
 ```bash
 python3 -m unittest -v test_mc_edge
 ```
 
-45 tests start the real proxy against fake backends and fake clients: handshake parsing, routing, wildcards, failover and cooldown, active health checks (dead, hung and recovering backends), readiness endpoints, load balancing, status answers, PROXY protocol, HTTP passthrough, rate limits, timeouts, malformed packets, metrics and logs. They use the documented Java Edition packet layout. They do not use a real Minecraft client, so please try one before relying on it, and open an issue if something differs.
+52 tests start the real proxy against fake backends and fake clients: handshake parsing, routing, wildcards, failover and cooldown, active health checks (dead, hung and recovering backends), readiness endpoints, load balancing, status answers, PROXY protocol, HTTP passthrough, rate limits, timeouts, malformed packets, IPv6 grouping, the command line, metrics and logs. They use the documented Java Edition packet layout. They do not use a real Minecraft client, so please try one before relying on it, and open an issue if something differs.
 
 ## Using it with minecraft-network-template
 
