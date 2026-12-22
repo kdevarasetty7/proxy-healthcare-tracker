@@ -1,0 +1,25 @@
+{
+  "_comment": "For Docker: copy to config.json. Listens on all container addresses; docker-compose.yml decides what is published.",
+
+  "listen": "0.0.0.0:25565",
+  "metrics_listen": "0.0.0.0:9100",
+
+  "status": {
+    "mode": "local",
+    "motd": "A Minecraft Server",
+    "max_players": 200,
+    "version_name": "1.8 - 26.3"
+  },
+
+  "default_pool": "lobby",
+  "pools": {
+    "lobby": {
+      "strategy": "least_connections",
+      "_comment": "Use addresses the container can reach: a LAN IP, a Docker network name, or host.docker.internal.",
+      "backends": ["192.168.1.10:25566", "192.168.1.10:25567"]
+    }
+  },
+
+  "log": { "stdout": true, "file": null, "status": false },
+  "health_check": { "enabled": true, "interval": 10, "timeout": 2 }
+}

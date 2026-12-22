@@ -1,0 +1,18 @@
+# Usage:
+#   cp config.docker.example.json config.json    (then edit pools and routes)
+#   docker compose up -d --build
+services:
+  mc-edge:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "25565:25565"           # players
+      - "127.0.0.1:9100:9100"   # metrics and health, only reachable from this machine
+    volumes:
+      - ./config.json:/config/config.json:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # If your logs only ever show the Docker gateway address instead of real player IPs,
+    # remove "ports" above and use "network_mode: host" instead (Linux only).

@@ -1,0 +1,8 @@
+.git
+.github
+__pycache__
+*.pyc
+config.json
+*.log
+test_mc_edge.py
+alerts.example.yml
