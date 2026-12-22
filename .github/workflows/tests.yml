@@ -1,0 +1,44 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Example configs are valid
+        run: |
+          python mc_edge.py --check -c config.example.json
+          python mc_edge.py --check -c config.docker.example.json
+      - name: Run the tests
+        run: python -m unittest -v test_mc_edge
+      - name: Install as a package
+        run: |
+          pip install .
+          mc-edge --version
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install linters
+        run: pip install ruff pyyaml
+      - name: Check for real bugs (pyflakes, syntax errors, bugbear)
+        run: ruff check --isolated --select F,E9,B --ignore B023,B905 mc_edge.py test_mc_edge.py
+      - name: Data files are valid
+        run: |
+          python -c "import json; [json.load(open(f)) for f in ('config.example.json', 'config.docker.example.json')]"
+          python -c "import yaml; [yaml.safe_load(open(f)) for f in ('alerts.example.yml', 'docker-compose.yml')]"
